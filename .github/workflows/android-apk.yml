@@ -1,22 +1,153 @@
-&lt;&lt;EOF
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+
+env:
+  GODOT_RELEASE: "4.2-stable"
+  ANDROID_API: "34"
+  BUILD_TOOLS: "34.0.0"
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 安装 Android SDK
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME=$HOME/android-sdk
+          mkdir -p $ANDROID_HOME/cmdline-tools
+          cd $ANDROID_HOME/cmdline-tools
+          curl -fL -o cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdtools.zip
+          mv cmdline-tools latest
+          export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$PATH
+
+          # 接受 Android SDK 许可
+          # 临时关闭 pipefail 后，管道退出码取 sdkmanager 的结果，
+          # 避免 yes 因 SIGPIPE 返回 141 而误报
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null
+          set -o pipefail
+
+          sdkmanager "platform-tools" "platforms;android-${ANDROID_API}" "build-tools;${BUILD_TOOLS}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+
+      - name: 下载 Godot 编辑器
+        run: |
+          set -euo pipefail
+          curl -fL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+          unzip -q godot.zip
+          mv "Godot_v${GODOT_RELEASE}_linux.x86_64" godot
+          chmod +x godot
+          ./godot --version
+
+      - name: 安装 Godot 导出模板
+        run: |
+          set -euo pipefail
+          curl -fL -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}/Godot_v${GODOT_RELEASE}_export_templates.tpz"
+          mkdir -p tpz_extract
+          unzip -q templates.tpz -d tpz_extract
+          TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.2.stable"
+          mkdir -p "$TEMPLATE_DIR"
+          mv tpz_extract/templates/* "$TEMPLATE_DIR/"
+          ls "$TEMPLATE_DIR"
+
+      - name: 生成调试签名证书
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -v \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: 写入 Godot 编辑器的 Android 设置
+        run: |
+          set -euo pipefail
+          SETTINGS_DIR="$HOME/.config/godot"
+          mkdir -p "$SETTINGS_DIR"
+          cat > "$SETTINGS_DIR/editor_settings-4.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
+
           [resource]
-          export/android/android_sdk_path = "/usr/lib/android-sdk"
+          export/android/android_sdk_path = "$ANDROID_HOME"
           export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore = "$GITHUB_WORKSPACE/debug.keystore"
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
           EOF
-      - name: Validate and import project
-        run: godot --headless --editor --path . --quit
-      - name: Build debug APK
+          cat "$SETTINGS_DIR/editor_settings-4.tres"
+
+      - name: 检查 Android 构建环境
         run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "JAVA_HOME=$JAVA_HOME"
+
+          java -version
+          sdkmanager --version
+
+          test -x "$JAVA_HOME/bin/java"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -d "$ANDROID_HOME/platforms/android-34"
+          test -d "$ANDROID_HOME/build-tools/34.0.0"
+          test -f "$HOME/.local/share/godot/export_templates/4.2.stable/android_debug.apk"
+
+          echo "Android environment checks passed."
+
+      - name: 导入项目资源
+        run: |
+          set -euo pipefail
+          ./godot --headless --import 2>&1 | tee import.log
+
+      - name: 导出 ARM64 APK
+        run: |
+          set -euo pipefail
           mkdir -p build
-          godot --headless --path . --export-debug "Android" build/ActionBreakthrough.apk
-      - name: Upload APK
+          ./godot --headless --verbose --export-debug "Android" "build/StreetExtract.apk" 2>&1 | tee build/export.log
+          ls -lh build/StreetExtract.apk
+
+      - name: 检查 APK 是否完整
+        run: |
+          set -euo pipefail
+          test -s build/StreetExtract.apk
+          unzip -l build/StreetExtract.apk > apk_contents.txt
+          grep -q "AndroidManifest.xml" apk_contents.txt
+          grep -q "classes.dex" apk_contents.txt
+          grep -q "lib/arm64-v8a/" apk_contents.txt
+          echo "APK contents check passed."
+
+      - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
-          name: ActionBreakthrough-Android-APK
-          path: build/ActionBreakthrough.apk
+          name: StreetExtract-apk
+          path: build/StreetExtract.apk
           if-no-files-found: error
-          retention-days: 14
+
+      - name: 上传构建日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            import.log
+            build/export.log
+          if-no-files-found: warn
