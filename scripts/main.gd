@@ -99,11 +99,13 @@ func _make_box(pos: Vector3, size: Vector3, color: Color) -> void:
 func _input(event: InputEvent) -> void:
     if event is InputEventScreenTouch:
         if event.pressed:
-            if event.position.x < 600 and move_id == -1:
-                move_id = event.index
-                move_origin = event.position
-            elif look_id == -1:
-                look_id = event.index
+            if event.position.x >= 600:
+                if look_id == -1:
+                    look_id = event.index
+            else:
+                if move_id == -1:
+                    move_id = event.index
+                    move_origin = event.position
         else:
             if event.index == move_id:
                 move_id = -1
@@ -148,7 +150,7 @@ func _physics_process(delta: float) -> void:
     _update_hud()
 
 func _shoot() -> void:
-    if ammo <0: return
+    if ammo == 0: return
     ammo-=1
     var q := PhysicsRayQueryParameters3D.create(camera.global_position,camera.global_position-camera.global_transform.basis.z*65)
     var hit := get_world_3d().direct_space_state.intersect_ray(q)
@@ -157,7 +159,7 @@ func _shoot() -> void:
         for e in enemies:
             if is_instance_valid(e) and obj==e:
                 var ehp = int(e.get_meta("hp"))-50
-                if ehp <0:
+                if ehp == 0:
                     enemies.erase(e)
                     e.queue_free()
                     score+=1
@@ -171,4 +173,4 @@ func _reload() -> void:
 
 func _update_hud() -> void:
     if is_instance_valid(hud):
- hud.text = "行动：破门   生命 %d   弹药 %d/90   击倒 %d/%d" % [hp,ammo,score,5]
+        hud.text = "行动：破门   生命 %d   弹药 %d/90   击倒 %d/%d" % [hp,ammo,score,5]
